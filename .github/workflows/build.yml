@@ -70,6 +70,8 @@ jobs:
           import android.content.*;
           import android.content.res.ColorStateList;
           import android.graphics.Color;
+          import android.graphics.*;
+          import java.io.*;
           import android.graphics.drawable.*;
           import android.os.*;
           import android.view.*;
@@ -84,6 +86,33 @@ jobs:
               SharedPreferences prefs;
               Handler handler = new Handler();
               Button[] buttons = new Button[12];
+              boolean registered;
+              int picking;
+              static String[] ICONS = "Yok 🌐 📁 📝 🎵 🎬 🎮 💬 📧 📷 🎨 🖥 ⚙ 🧮 📊 🤖 ▶ 🔍 🔒 📋 ✂ 💾 🏠 ⭐".split(" ");
+
+              File image(int i) { return new File(getFilesDir(), "i" + i + ".png"); }
+
+              void refresh(int i) {
+                  Button b = buttons[i];
+                  String icon = prefs.getString("e" + i, "");
+                  Drawable d = null;
+                  if (image(i).exists()) {
+                      d = new BitmapDrawable(getResources(), BitmapFactory.decodeFile(image(i).getPath()));
+                      d.setBounds(0, 0, dp(72), dp(72));
+                  }
+                  b.setText(d == null && !icon.isEmpty() ? icon + "\n" + name(i) : name(i));
+                  b.setCompoundDrawables(null, d, null, null);
+                  b.setPadding(dp(8), dp(d == null ? 8 : 20), dp(8), dp(8));
+                  b.setBackground(shape(COLORS[color(i)]));
+              }
+
+              @Override
+              protected void onResume() {
+                  super.onResume();
+                  // Galeriden donunce Bluetooth kaydini yenile
+                  handler.postDelayed(() -> { if (hid != null && !registered) register(); }, 600);
+              }
+
 
               static String[] KEYS = ("A B C D E F G H I J K L M N O P Q R S T U V W X Y Z 1 2 3 4 5 6 7 8 9 0 "
                   + "Enter Esc Sil(Backspace) Tab Boşluk F1 F2 F3 F4 F5 F6 F7 F8 F9 F10 F11 F12 PrintScreen "
@@ -180,6 +209,7 @@ jobs:
                       p.setMargins(dp(7), dp(7), dp(7), dp(7));
                       row.addView(b, p);
                       buttons[i] = b;
+                  refresh(i);
                   }
                   setContentView(root);
 
@@ -206,6 +236,17 @@ jobs:
                   EditText title = new EditText(this);
                   title.setText(name(i));
                   box.addView(title);
+                  int ic = java.util.Arrays.asList(ICONS).indexOf(prefs.getString("e" + i, ""));
+                  Spinner icon = spinner(box, "İkon", ICONS, Math.max(ic, 0));
+                  Button pick = make("Tabletten resim seç", 0xFF3A4152);
+                  pick.setOnClickListener(v -> {
+                      picking = i;
+                      startActivityForResult(new Intent(Intent.ACTION_GET_CONTENT).setType("image/*"), 2);
+                  });
+                  box.addView(pick);
+                  Button clear = make("Resmi kaldır", 0xFF3A4152);
+                  clear.setOnClickListener(v -> { image(i).delete(); refresh(i); });
+                  box.addView(clear);
                   Spinner t = spinner(box, "Ne yapsın?", TYPES, type(i));
                   LinearLayout checks = new LinearLayout(this);
                   CheckBox[] c = new CheckBox[4];
@@ -228,15 +269,28 @@ jobs:
                           prefs.edit().putString("n" + i, title.getText().toString())
                               .putInt("t" + i, t.getSelectedItemPosition()).putInt("m" + i, m)
                               .putInt("k" + i, k.getSelectedItemPosition())
-                              .putInt("c" + i, col.getSelectedItemPosition()).apply();
-                          buttons[i].setText(name(i));
-                          buttons[i].setBackground(shape(COLORS[color(i)]));
+                              .putInt("c" + i, col.getSelectedItemPosition())
+                                .putString("e" + i, icon.getSelectedItemPosition() == 0 ? "" : ICONS[icon.getSelectedItemPosition()]).apply();
+                            refresh(i);
                       }).show();
               }
 
               @Override
               protected void onActivityResult(int req, int res, Intent data) {
                   if (req == 1 && res == RESULT_OK) start();
+                  if (req == 2 && res == RESULT_OK && data != null) {
+                      try (InputStream in = getContentResolver().openInputStream(data.getData());
+                           OutputStream out = new FileOutputStream(image(picking))) {
+                          BitmapFactory.Options o = new BitmapFactory.Options();
+                          o.inSampleSize = 4;
+                          Bitmap bmp = BitmapFactory.decodeStream(in, null, o);
+                          Bitmap.createScaledBitmap(bmp, 192, 192, true).compress(Bitmap.CompressFormat.PNG, 100, out);
+                      } catch (Exception e) {
+                          image(picking).delete();
+                          Toast.makeText(this, "Resim açılamadı", Toast.LENGTH_SHORT).show();
+                      }
+                      refresh(picking);
+                  }
               }
 
               void start() {
@@ -245,7 +299,7 @@ jobs:
                           hid = (BluetoothHidDevice) proxy;
                           register();
                       }
-                      public void onServiceDisconnected(int p) { hid = null; }
+                      public void onServiceDisconnected(int p) { hid = null; registered = false; }
                   }, BluetoothProfile.HID_DEVICE);
                   if (!ok) status.setText("Bluetooth klavye modu desteklenmiyor");
               }
@@ -258,7 +312,8 @@ jobs:
                   hid.registerApp(sdp, null, null, getMainExecutor(), new BluetoothHidDevice.Callback() {
                       @Override
                       public void onAppStatusChanged(BluetoothDevice dev, boolean reg) {
-                          status.setText(reg ? "Hazır  •  Düzenlemek için tuşa basılı tutun" : "Kayıt başarısız, uygulamayı yeniden açın");
+                            registered = reg;
+                          status.setText(reg ? "Hazır  •  Düzenlemek için tuşa basılı tutun" : "Bluetooth duraklatıldı");
                           String last = prefs.getString("pc", null);
                           if (reg && last != null && hid != null) hid.connect(bt.getRemoteDevice(last));
                       }

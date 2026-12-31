@@ -85,7 +85,7 @@ jobs:
               TextView status;
               SharedPreferences prefs;
               Handler handler = new Handler();
-              TextView[] buttons = new TextView[24];
+              ImageView[] buttons = new ImageView[24];
               boolean registered;
               int picking;
               // ad|simge|renk|mods|tus  (mods -1: kisayolu degistirme)
@@ -100,7 +100,7 @@ jobs:
               File image(int i) { return new File(getFilesDir(), "i" + i + ".png"); }
 
               Bitmap tile(int i) {
-                  int z = dp(92);
+                  int z = dp(124);
                   Bitmap out = Bitmap.createBitmap(z, z, Bitmap.Config.ARGB_8888);
                   Canvas c = new Canvas(out);
                   Paint p = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
@@ -124,19 +124,25 @@ jobs:
                       p.setColor(Color.WHITE);
                       p.setTextAlign(Paint.Align.CENTER);
                       p.setFakeBoldText(true);
-                      p.setTextSize(z * (g.length() > 2 ? .3f : .48f));
-                      c.drawText(g, z / 2f, z / 2f - (p.ascent() + p.descent()) / 2, p);
+                      p.setTextSize(z * (g.length() > 2 ? .26f : .4f));
+                      c.drawText(g, z / 2f, z * .42f - (p.ascent() + p.descent()) / 2, p);
                   }
+                      Paint q = new Paint(Paint.ANTI_ALIAS_FLAG);
+                      q.setShader(new LinearGradient(0, z * .5f, 0, z, 0x00000000, 0xD0000000, Shader.TileMode.CLAMP));
+                      c.drawRoundRect(0, 0, z, z, z * .23f, z * .23f, q);
+                      android.text.TextPaint t = new android.text.TextPaint(Paint.ANTI_ALIAS_FLAG);
+                      t.setColor(Color.WHITE);
+                      t.setTextSize(z * .13f);
+                      t.setFakeBoldText(true);
+                      t.setTextAlign(Paint.Align.CENTER);
+                      String label = android.text.TextUtils.ellipsize(name(i), t, z * .86f, android.text.TextUtils.TruncateAt.END).toString();
+                      c.drawText(label, z / 2f, z * .9f, t);
                   return out;
               }
 
               void refresh(int i) {
-                  Drawable d = new BitmapDrawable(getResources(), tile(i));
-                  d.setBounds(0, 0, dp(92), dp(92));
-                  buttons[i].setCompoundDrawables(null, d, null, null);
-                  buttons[i].setText(name(i));
+                  buttons[i].setImageBitmap(tile(i));
               }
-
               int pending;
               boolean pumping;
 
@@ -153,6 +159,91 @@ jobs:
                   media(pending > 0 ? 0xE9 : 0xEA);
                   pending -= Integer.signum(pending);
                   handler.postDelayed(this::pump, 35);
+              }
+
+              void bounce(View v, MotionEvent e) {
+                  boolean down = e.getAction() == MotionEvent.ACTION_DOWN || e.getAction() == MotionEvent.ACTION_MOVE;
+                  v.animate().scaleX(down ? .9f : 1f).scaleY(down ? .9f : 1f).setDuration(90).start();
+              }
+
+              void arrow(int code) {
+                  if (hid == null || pc == null) return;
+                  BluetoothDevice target = pc;
+                  hid.sendReport(target, 1, new byte[]{0, 0, (byte) code, 0, 0, 0, 0, 0});
+                  handler.postDelayed(() -> { if (hid != null) hid.sendReport(target, 1, new byte[8]); }, 30);
+              }
+
+              void tri(Canvas c, Paint p, float x, float y, float r, int dir) {
+                  Path t = new Path();
+                  t.moveTo(x - dir * r / 2, y - r * .6f);
+                  t.lineTo(x + dir * r / 2, y);
+                  t.lineTo(x - dir * r / 2, y + r * .6f);
+                  t.close();
+                  c.drawPath(t, p);
+              }
+
+              // 0 onceki, 1 oynat/duraklat, 2 sonraki, 3 geri sar, 4 ileri sar
+              View round(int kind, int size) {
+                  View v = new View(this) {
+                      @Override
+                      protected void onDraw(Canvas c) {
+                          float w = getWidth() / 2f, r = w * .42f;
+                          Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+                          p.setColor(kind == 1 ? Color.WHITE : 0x2EFFFFFF);
+                          c.drawCircle(w, w, w, p);
+                          p.setColor(kind == 1 ? 0xFF15172A : Color.WHITE);
+                          if (kind == 1) {
+                              tri(c, p, w - r * .35f, w, r, 1);
+                              c.drawRect(w + r * .25f, w - r * .55f, w + r * .42f, w + r * .55f, p);
+                              c.drawRect(w + r * .57f, w - r * .55f, w + r * .74f, w + r * .55f, p);
+                          } else {
+                              int dir = kind == 0 || kind == 3 ? -1 : 1;
+                              tri(c, p, w - dir * r * .35f, w, r, dir);
+                              tri(c, p, w + dir * r * .35f, w, r, dir);
+                              if (kind == 0 || kind == 2)
+                                  c.drawRect(w + dir * r * .9f - dp(2), w - r * .6f, w + dir * r * .9f + dp(2), w + r * .6f, p);
+                          }
+                      }
+                  };
+                  v.setOnTouchListener((x, e) -> { bounce(x, e); return false; });
+                  v.setOnClickListener(x -> {
+                      if (pc == null) { Toast.makeText(this, "Önce bağlanın", Toast.LENGTH_SHORT).show(); return; }
+                      x.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+                      if (kind == 0) media(0xB6);
+                      else if (kind == 1) media(0xCD);
+                      else if (kind == 2) media(0xB5);
+                      else arrow(kind == 3 ? 0x50 : 0x4F);
+                  });
+                  LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(size), dp(size));
+                  lp.setMargins(dp(7), dp(6), dp(7), dp(6));
+                  v.setLayoutParams(lp);
+                  return v;
+              }
+
+              LinearLayout mediaCard() {
+                  LinearLayout card = new LinearLayout(this);
+                  card.setOrientation(LinearLayout.VERTICAL);
+                  card.setGravity(Gravity.CENTER);
+                  card.setPadding(dp(6), dp(10), dp(6), dp(10));
+                  GradientDrawable g = new GradientDrawable();
+                  g.setColor(0x1FFFFFFF);
+                  g.setCornerRadius(dp(28));
+                  card.setBackground(g);
+                  int[][] rows = {{0, 1, 2}, {3, 4}};
+                  for (int[] r : rows) {
+                      LinearLayout row = new LinearLayout(this);
+                      row.setGravity(Gravity.CENTER);
+                      for (int k : r) row.addView(round(k, k == 1 ? 76 : 58));
+                      card.addView(row);
+                  }
+                  return card;
+              }
+
+              @Override
+              public void onWindowFocusChanged(boolean focus) {
+                  super.onWindowFocusChanged(focus);
+                  if (focus) getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                      | View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION);
               }
 
               class Volume extends View {
@@ -270,7 +361,7 @@ jobs:
                       if (!prefs.contains("e" + i) && !prefs.contains("n" + i)) prefs.edit().putString("e" + i, def(i)[1]).apply();
                   LinearLayout root = new LinearLayout(this);
                   root.setOrientation(LinearLayout.VERTICAL);
-                  root.setBackground(new GradientDrawable(GradientDrawable.Orientation.TL_BR, new int[]{0xFF1B1F3A, 0xFF0B0C12}));
+                  root.setBackground(new GradientDrawable(GradientDrawable.Orientation.TL_BR, new int[]{0xFF2A1F55, 0xFF111A33, 0xFF07080D}));
                   root.setPadding(dp(16), dp(10), dp(16), dp(10));
 
                   LinearLayout top = new LinearLayout(this);
@@ -291,9 +382,14 @@ jobs:
                   LinearLayout grid = new LinearLayout(this);
                   grid.setOrientation(LinearLayout.VERTICAL);
                   body.addView(grid, new LinearLayout.LayoutParams(0, -1, 1));
-                  LinearLayout.LayoutParams vp = new LinearLayout.LayoutParams(dp(96), -1);
-                  vp.setMargins(dp(16), dp(20), dp(4), dp(20));
-                  body.addView(new Volume(this), vp);
+                      LinearLayout side = new LinearLayout(this);
+                      side.setOrientation(LinearLayout.VERTICAL);
+                      side.setGravity(Gravity.CENTER_HORIZONTAL);
+                      LinearLayout.LayoutParams vp = new LinearLayout.LayoutParams(dp(92), 0, 1);
+                      vp.setMargins(0, dp(12), 0, dp(18));
+                      side.addView(new Volume(this), vp);
+                      side.addView(mediaCard(), new LinearLayout.LayoutParams(-1, -2));
+                      body.addView(side, new LinearLayout.LayoutParams(dp(250), -1));
                   root.addView(body, new LinearLayout.LayoutParams(-1, 0, 1));
 
                   LinearLayout row = null;
@@ -303,18 +399,12 @@ jobs:
                           grid.addView(row, new LinearLayout.LayoutParams(-1, 0, 1));
                       }
                       final int n = i;
-                      TextView b = new TextView(this);
-                      b.setGravity(Gravity.CENTER);
-                      b.setTextColor(Color.WHITE);
-                      b.setTextSize(14);
-                      b.setSingleLine(true);
-                      b.setCompoundDrawablePadding(dp(6));
+                          ImageView b = new ImageView(this);
+                          b.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+                          b.setPadding(dp(6), dp(6), dp(6), dp(6));
                       b.setOnClickListener(v -> press(n));
                       b.setOnLongClickListener(v -> { edit(n); return true; });
-                      b.setOnTouchListener((v, e) -> {
-                          v.setAlpha(e.getAction() == MotionEvent.ACTION_DOWN || e.getAction() == MotionEvent.ACTION_MOVE ? .6f : 1f);
-                          return false;
-                      });
+                      b.setOnTouchListener((v, e) -> { bounce(v, e); return false; });
                       row.addView(b, new LinearLayout.LayoutParams(0, -1, 1));
                       buttons[i] = b;
                       refresh(i);

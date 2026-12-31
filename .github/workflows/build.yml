@@ -85,25 +85,121 @@ jobs:
               TextView status;
               SharedPreferences prefs;
               Handler handler = new Handler();
-              Button[] buttons = new Button[12];
+              TextView[] buttons = new TextView[24];
               boolean registered;
               int picking;
-              static String[] ICONS = "Yok 🌐 📁 📝 🎵 🎬 🎮 💬 📧 📷 🎨 🖥 ⚙ 🧮 📊 🤖 ▶ 🔍 🔒 📋 ✂ 💾 🏠 ⭐".split(" ");
+              // ad|simge|renk|mods|tus  (mods -1: kisayolu degistirme)
+              static String[] PRESETS = {"Değiştirme","Word|W|1|-1|0","Excel|X|3|-1|0","PowerPoint|P|4|-1|0","Outlook|✉|1|-1|0",
+                  "Teams|T|0|-1|0","OneNote|N|0|-1|0","Access|A|5|-1|0","SAP|SAP|1|-1|0","Power BI|BI|4|-1|0","PDF|PDF|5|-1|0",
+                  "Chrome|🌐|4|-1|0","Edge|🌍|2|-1|0","Dosyalar|📁|4|-1|0","Hesap Makinesi|🧮|7|-1|0","Not Defteri|📝|2|-1|0",
+                  "Paint|🎨|6|-1|0","Takvim|📅|5|-1|0","Zoom|🎥|1|-1|0","WhatsApp|💬|3|-1|0","Spotify|🎵|3|-1|0","AutoCAD|CAD|5|-1|0",
+                  "Photoshop|Ps|1|-1|0","VS Code|</>|1|-1|0","Uzak Masaüstü|🖥|2|-1|0","Ayarlar|⚙|7|-1|0",
+                  "Kopyala|📋|7|1|2","Yapıştır|📌|7|1|21","Geri Al|↩|7|1|25","Kaydet|💾|1|1|18","Ara|🔍|2|1|5",
+                  "Masaüstü|🏠|2|8|3","Kilitle|🔒|5|8|11","Ekran Al|✂|6|10|18"};
 
               File image(int i) { return new File(getFilesDir(), "i" + i + ".png"); }
 
-              void refresh(int i) {
-                  Button b = buttons[i];
-                  String icon = prefs.getString("e" + i, "");
-                  Drawable d = null;
-                  if (image(i).exists()) {
-                      d = new BitmapDrawable(getResources(), BitmapFactory.decodeFile(image(i).getPath()));
-                      d.setBounds(0, 0, dp(72), dp(72));
+              Bitmap tile(int i) {
+                  int z = dp(92);
+                  Bitmap out = Bitmap.createBitmap(z, z, Bitmap.Config.ARGB_8888);
+                  Canvas c = new Canvas(out);
+                  Paint p = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+                  Bitmap img = image(i).exists() ? BitmapFactory.decodeFile(image(i).getPath()) : null;
+                  if (img != null) {
+                      BitmapShader sh = new BitmapShader(img, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
+                      Matrix m = new Matrix();
+                      m.setScale((float) z / img.getWidth(), (float) z / img.getHeight());
+                      sh.setLocalMatrix(m);
+                      p.setShader(sh);
+                  } else {
+                      int col = COLORS[color(i)];
+                      p.setShader(new LinearGradient(0, 0, 0, z, col,
+                          Color.rgb(Color.red(col) * 6 / 10, Color.green(col) * 6 / 10, Color.blue(col) * 6 / 10), Shader.TileMode.CLAMP));
                   }
-                  b.setText(d == null && !icon.isEmpty() ? icon + "\n" + name(i) : name(i));
-                  b.setCompoundDrawables(null, d, null, null);
-                  b.setPadding(dp(8), dp(d == null ? 8 : 20), dp(8), dp(8));
-                  b.setBackground(shape(COLORS[color(i)]));
+                  c.drawRoundRect(0, 0, z, z, z * .23f, z * .23f, p);
+                  if (img == null) {
+                      String g = prefs.getString("e" + i, "");
+                      if (g.isEmpty()) g = name(i).isEmpty() ? "?" : name(i).substring(0, name(i).offsetByCodePoints(0, 1));
+                      p.setShader(null);
+                      p.setColor(Color.WHITE);
+                      p.setTextAlign(Paint.Align.CENTER);
+                      p.setFakeBoldText(true);
+                      p.setTextSize(z * (g.length() > 2 ? .3f : .48f));
+                      c.drawText(g, z / 2f, z / 2f - (p.ascent() + p.descent()) / 2, p);
+                  }
+                  return out;
+              }
+
+              void refresh(int i) {
+                  Drawable d = new BitmapDrawable(getResources(), tile(i));
+                  d.setBounds(0, 0, dp(92), dp(92));
+                  buttons[i].setCompoundDrawables(null, d, null, null);
+                  buttons[i].setText(name(i));
+              }
+
+              int pending;
+              boolean pumping;
+
+              void media(int usage) {
+                  if (hid == null || pc == null) return;
+                  BluetoothDevice target = pc;
+                  hid.sendReport(target, 2, new byte[]{(byte) usage, 0});
+                  handler.postDelayed(() -> { if (hid != null) hid.sendReport(target, 2, new byte[2]); }, 15);
+              }
+
+              void pump() {
+                  if (pending == 0 || pc == null) { pumping = false; pending = 0; return; }
+                  pumping = true;
+                  media(pending > 0 ? 0xE9 : 0xEA);
+                  pending -= Integer.signum(pending);
+                  handler.postDelayed(this::pump, 35);
+              }
+
+              class Volume extends View {
+                  float level = .5f, lastY, startY, acc;
+                  boolean moved;
+                  Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+                  Volume(Context c) { super(c); }
+
+                  @Override
+                  protected void onDraw(Canvas c) {
+                      float w = getWidth(), h = getHeight();
+                      Path clip = new Path();
+                      clip.addRoundRect(0, 0, w, h, w * .35f, w * .35f, Path.Direction.CW);
+                      c.clipPath(clip);
+                      c.drawColor(0xFF33384A);
+                      p.setColor(0xFFF2F2F7);
+                      c.drawRect(0, h * (1 - level), w, h, p);
+                      p.setTextAlign(Paint.Align.CENTER);
+                      p.setTextSize(w * .4f);
+                      p.setColor(0xFF000000);
+                      c.drawText("🔊", w / 2, h - w * .35f, p);
+                  }
+
+                  @Override
+                  public boolean onTouchEvent(MotionEvent e) {
+                      float y = e.getY();
+                      if (e.getAction() == MotionEvent.ACTION_DOWN) {
+                          startY = lastY = y;
+                          acc = 0;
+                          moved = false;
+                      } else if (e.getAction() == MotionEvent.ACTION_MOVE) {
+                          if (Math.abs(y - startY) > dp(8)) moved = true;
+                          if (!moved) return true;
+                          float dy = lastY - y, step = getHeight() / 50f;
+                          lastY = y;
+                          level = Math.max(0, Math.min(1, level + dy / getHeight()));
+                          acc += dy;
+                          int n = (int) (acc / step);
+                          acc -= n * step;
+                          pending += n;
+                          if (!pumping) pump();
+                          invalidate();
+                      } else if (e.getAction() == MotionEvent.ACTION_UP && !moved) {
+                          media(0xE2);
+                      }
+                      return true;
+                  }
               }
 
               @Override
@@ -140,32 +236,28 @@ jobs:
                   0x15,0x00,0x26,0xFF,0x03,0x19,0x00,0x2A,0xFF,0x03,0x75,0x10,0x95,0x01,0x81,0x00,0xC0
               };
 
-              // Varsayilanlar: ilk 8 tus Ctrl+Alt+F1..F8
-              String name(int i) {
-                  String[] d = {"Program 1","Program 2","Program 3","Program 4","Program 5","Program 6","Program 7","Program 8","🔉 Ses -","🔊 Ses +","🔇 Sessiz","⏯ Oynat"};
-                  return prefs.getString("n" + i, d[i]);
+              // Ilk 12 tus Ctrl+Alt+F1..F12
+              String[] def(int i) {
+                  int[] d = {1,2,3,4,8,11,13,14,5,10,15,18,26,27,28,29,30,31,33,32,12,19,20,25};
+                  return PRESETS[d[i]].split("\\|");
               }
-              int type(int i) { return prefs.getInt("t" + i, i < 8 ? 0 : new int[]{2,1,3,4}[i - 8]); }
-              int mods(int i) { return prefs.getInt("m" + i, 5); }
-              int key(int i) { return prefs.getInt("k" + i, i < 8 ? 41 + i : 0); }
-              int color(int i) { return prefs.getInt("c" + i, i < 4 ? 0 : i < 8 ? 1 : 7); }
+              String name(int i) { return prefs.getString("n" + i, def(i)[0]); }
+              int type(int i) { return prefs.getInt("t" + i, 0); }
+              int mods(int i) { int m = Integer.parseInt(def(i)[3]); return prefs.getInt("m" + i, m < 0 ? 5 : m); }
+              int key(int i) { return prefs.getInt("k" + i, Integer.parseInt(def(i)[3]) >= 0 ? Integer.parseInt(def(i)[4]) : i < 12 ? 41 + i : 6 + i); }
+              int color(int i) { return prefs.getInt("c" + i, Integer.parseInt(def(i)[2])); }
 
               int dp(int v) { return (int) (v * getResources().getDisplayMetrics().density); }
-
-              Drawable shape(int c) {
-                  GradientDrawable g = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
-                      new int[]{c, Color.rgb(Color.red(c) * 6 / 10, Color.green(c) * 6 / 10, Color.blue(c) * 6 / 10)});
-                  g.setCornerRadius(dp(22));
-                  return new RippleDrawable(ColorStateList.valueOf(0x66FFFFFF), g, null);
-              }
 
               Button make(String text, int c) {
                   Button b = new Button(this);
                   b.setText(text);
                   b.setAllCaps(false);
                   b.setTextColor(Color.WHITE);
-                  b.setBackground(shape(c));
-                  b.setStateListAnimator(null);
+                  GradientDrawable g = new GradientDrawable();
+                  g.setColor(c);
+                  g.setCornerRadius(dp(18));
+                  b.setBackground(g);
                   return b;
               }
 
@@ -174,42 +266,58 @@ jobs:
                   super.onCreate(state);
                   getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
                   prefs = getSharedPreferences("deck", MODE_PRIVATE);
+                  for (int i = 0; i < 24; i++)
+                      if (!prefs.contains("e" + i) && !prefs.contains("n" + i)) prefs.edit().putString("e" + i, def(i)[1]).apply();
                   LinearLayout root = new LinearLayout(this);
                   root.setOrientation(LinearLayout.VERTICAL);
-                  root.setBackgroundColor(0xFF10121A);
-                  root.setPadding(dp(10), dp(10), dp(10), dp(10));
+                  root.setBackground(new GradientDrawable(GradientDrawable.Orientation.TL_BR, new int[]{0xFF1B1F3A, 0xFF0B0C12}));
+                  root.setPadding(dp(16), dp(10), dp(16), dp(10));
 
                   LinearLayout top = new LinearLayout(this);
                   top.setGravity(Gravity.CENTER_VERTICAL);
                   status = new TextView(this);
                   status.setText("Başlatılıyor...");
                   status.setTextColor(0xFFB8C0D4);
-                  status.setTextSize(16);
                   top.addView(status, new LinearLayout.LayoutParams(0, -2, 1));
-                  Button visible = make("Eşleştir", 0xFF3A4152);
+                  Button visible = make("Eşleştir", 0x33FFFFFF);
                   visible.setOnClickListener(v -> startActivity(new Intent(BluetoothAdapter.ACTION_REQUEST_DISCOVERABLE)));
-                  Button connect = make("Bağlan", 0xFF3A4152);
+                  Button connect = make("Bağlan", 0x33FFFFFF);
                   connect.setOnClickListener(v -> choose());
                   top.addView(visible);
                   top.addView(connect);
                   root.addView(top);
 
+                  LinearLayout body = new LinearLayout(this);
+                  LinearLayout grid = new LinearLayout(this);
+                  grid.setOrientation(LinearLayout.VERTICAL);
+                  body.addView(grid, new LinearLayout.LayoutParams(0, -1, 1));
+                  LinearLayout.LayoutParams vp = new LinearLayout.LayoutParams(dp(96), -1);
+                  vp.setMargins(dp(16), dp(20), dp(4), dp(20));
+                  body.addView(new Volume(this), vp);
+                  root.addView(body, new LinearLayout.LayoutParams(-1, 0, 1));
+
                   LinearLayout row = null;
-                  for (int i = 0; i < 12; i++) {
-                      if (i % 4 == 0) {
+                  for (int i = 0; i < 24; i++) {
+                      if (i % 6 == 0) {
                           row = new LinearLayout(this);
-                          root.addView(row, new LinearLayout.LayoutParams(-1, 0, 1));
+                          grid.addView(row, new LinearLayout.LayoutParams(-1, 0, 1));
                       }
                       final int n = i;
-                      Button b = make(name(i), COLORS[color(i)]);
-                      b.setTextSize(22);
+                      TextView b = new TextView(this);
+                      b.setGravity(Gravity.CENTER);
+                      b.setTextColor(Color.WHITE);
+                      b.setTextSize(14);
+                      b.setSingleLine(true);
+                      b.setCompoundDrawablePadding(dp(6));
                       b.setOnClickListener(v -> press(n));
                       b.setOnLongClickListener(v -> { edit(n); return true; });
-                      LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, -1, 1);
-                      p.setMargins(dp(7), dp(7), dp(7), dp(7));
-                      row.addView(b, p);
+                      b.setOnTouchListener((v, e) -> {
+                          v.setAlpha(e.getAction() == MotionEvent.ACTION_DOWN || e.getAction() == MotionEvent.ACTION_MOVE ? .6f : 1f);
+                          return false;
+                      });
+                      row.addView(b, new LinearLayout.LayoutParams(0, -1, 1));
                       buttons[i] = b;
-                  refresh(i);
+                      refresh(i);
                   }
                   setContentView(root);
 
@@ -236,8 +344,9 @@ jobs:
                   EditText title = new EditText(this);
                   title.setText(name(i));
                   box.addView(title);
-                  int ic = java.util.Arrays.asList(ICONS).indexOf(prefs.getString("e" + i, ""));
-                  Spinner icon = spinner(box, "İkon", ICONS, Math.max(ic, 0));
+                     String[] labels = new String[PRESETS.length];
+                     for (int x = 0; x < labels.length; x++) labels[x] = PRESETS[x].split("\\|")[0];
+                     Spinner icon = spinner(box, "Hazır program / ikon", labels, 0);
                   Button pick = make("Tabletten resim seç", 0xFF3A4152);
                   pick.setOnClickListener(v -> {
                       picking = i;
@@ -266,12 +375,21 @@ jobs:
                       .setPositiveButton("Kaydet", (d, w) -> {
                           int m = 0;
                           for (int x = 0; x < 4; x++) if (c[x].isChecked()) m |= 1 << x;
-                          prefs.edit().putString("n" + i, title.getText().toString())
-                              .putInt("t" + i, t.getSelectedItemPosition()).putInt("m" + i, m)
-                              .putInt("k" + i, k.getSelectedItemPosition())
-                              .putInt("c" + i, col.getSelectedItemPosition())
-                                .putString("e" + i, icon.getSelectedItemPosition() == 0 ? "" : ICONS[icon.getSelectedItemPosition()]).apply();
-                            refresh(i);
+                          String newName = title.getText().toString();
+                          int ty = t.getSelectedItemPosition(), ky = k.getSelectedItemPosition(), co = col.getSelectedItemPosition();
+                          SharedPreferences.Editor ed = prefs.edit();
+                          int ps = icon.getSelectedItemPosition();
+                          if (ps > 0) {
+                              String[] pr = PRESETS[ps].split("\\|");
+                              if (newName.equals(name(i))) newName = pr[0];
+                              co = Integer.parseInt(pr[2]);
+                              if (Integer.parseInt(pr[3]) >= 0) { ty = 0; m = Integer.parseInt(pr[3]); ky = Integer.parseInt(pr[4]); }
+                              ed.putString("e" + i, pr[1]);
+                              image(i).delete();
+                          }
+                          ed.putString("n" + i, newName).putInt("t" + i, ty).putInt("m" + i, m)
+                              .putInt("k" + i, ky).putInt("c" + i, co).apply();
+                          refresh(i);
                       }).show();
               }
 
@@ -282,9 +400,15 @@ jobs:
                       try (InputStream in = getContentResolver().openInputStream(data.getData());
                            OutputStream out = new FileOutputStream(image(picking))) {
                           BitmapFactory.Options o = new BitmapFactory.Options();
-                          o.inSampleSize = 4;
+                          o.inSampleSize = 2;
                           Bitmap bmp = BitmapFactory.decodeStream(in, null, o);
-                          Bitmap.createScaledBitmap(bmp, 192, 192, true).compress(Bitmap.CompressFormat.PNG, 100, out);
+                          int side = Math.min(bmp.getWidth(), bmp.getHeight());
+                          Bitmap sq = Bitmap.createBitmap(bmp, (bmp.getWidth() - side) / 2, (bmp.getHeight() - side) / 2, side, side);
+                          Bitmap flat = Bitmap.createBitmap(256, 256, Bitmap.Config.ARGB_8888);
+                          Canvas cv = new Canvas(flat);
+                          cv.drawColor(Color.WHITE);
+                          cv.drawBitmap(sq, null, new Rect(0, 0, 256, 256), new Paint(Paint.FILTER_BITMAP_FLAG));
+                          flat.compress(Bitmap.CompressFormat.PNG, 100, out);
                       } catch (Exception e) {
                           image(picking).delete();
                           Toast.makeText(this, "Resim açılamadı", Toast.LENGTH_SHORT).show();

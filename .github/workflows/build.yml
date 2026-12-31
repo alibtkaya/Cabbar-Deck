@@ -5,6 +5,8 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/setup-java@v4
         with:
@@ -13,6 +15,15 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.7'
+      - name: Sabit imza anahtari
+        run: |
+          URL="repos/$GITHUB_REPOSITORY/contents/deck.keystore"
+          if gh api "$URL" >/dev/null 2>&1; then
+            gh api "$URL" --jq .content | base64 -d > deck.keystore
+          else
+            keytool -genkeypair -keystore deck.keystore -storepass android -keypass android -alias deck -keyalg RSA -validity 10000 -dname CN=Deck
+            gh api -X PUT "$URL" -f message=anahtar -f content="$(base64 -w0 deck.keystore)" >/dev/null
+          fi
       - name: Kaynak dosyalari olustur
         run: |
           mkdir -p app/src/main/java/com/deck
@@ -28,7 +39,8 @@ jobs:
           android {
               namespace 'com.deck'
               compileSdk 34
-              defaultConfig { applicationId 'com.deck'; minSdk 28; targetSdk 28; versionCode 1; versionName '1.0' }
+              defaultConfig { applicationId 'com.deck'; minSdk 28; targetSdk 28; versionCode 2; versionName '2.0' }
+              signingConfigs { debug { storeFile rootProject.file('deck.keystore'); storePassword 'android'; keyAlias 'deck'; keyPassword 'android' } }
           }
           EOF
 
@@ -36,9 +48,10 @@ jobs:
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
             <uses-permission android:name="android.permission.BLUETOOTH"/>
             <uses-permission android:name="android.permission.BLUETOOTH_ADMIN"/>
-            <application android:label="Stream Deck">
+            <application android:label="Cabbar Deck">
               <activity android:name=".MainActivity" android:exported="true"
-                  android:screenOrientation="landscape"
+                  android:theme="@android:style/Theme.Material.NoActionBar"
+                  android:screenOrientation="sensorLandscape"
                   android:configChanges="orientation|screenSize|keyboardHidden">
                 <intent-filter>
                   <action android:name="android.intent.action.MAIN"/>
@@ -54,7 +67,10 @@ jobs:
 
           import android.app.*;
           import android.bluetooth.*;
-          import android.content.Intent;
+          import android.content.*;
+          import android.content.res.ColorStateList;
+          import android.graphics.Color;
+          import android.graphics.drawable.*;
           import android.os.*;
           import android.view.*;
           import android.widget.*;
@@ -65,14 +81,26 @@ jobs:
               BluetoothHidDevice hid;
               BluetoothDevice pc;
               TextView status;
+              SharedPreferences prefs;
               Handler handler = new Handler();
+              Button[] buttons = new Button[12];
 
-              // ad, tur (0=klavye 1=medya), tus kodu
-              Object[][] keys = {
-                  {"Sahne 1",0,0x3A}, {"Sahne 2",0,0x3B}, {"Sahne 3",0,0x3C}, {"Sahne 4",0,0x3D},
-                  {"Yayın",0,0x3E}, {"Kayıt",0,0x3F}, {"Mikrofon",0,0x40}, {"Kamera",0,0x41},
-                  {"Ses -",1,0xEA}, {"Ses +",1,0xE9}, {"Sessiz",1,0xE2}, {"Oynat/Durdur",1,0xCD}
-              };
+              static String[] KEYS = ("A B C D E F G H I J K L M N O P Q R S T U V W X Y Z 1 2 3 4 5 6 7 8 9 0 "
+                  + "Enter Esc Sil(Backspace) Tab Boşluk F1 F2 F3 F4 F5 F6 F7 F8 F9 F10 F11 F12 PrintScreen "
+                  + "Home PageUp Delete End PageDown Sağ Sol Aşağı Yukarı Yok").split(" ");
+              static int[] CODES = new int[KEYS.length];
+              static {
+                  int n = 0;
+                  for (int c = 0x04; c <= 0x2C; c++) CODES[n++] = c;
+                  for (int c = 0x3A; c <= 0x46; c++) CODES[n++] = c;
+                  for (int c = 0x4A; c <= 0x52; c++) CODES[n++] = c;
+                  CODES[n] = 0;
+              }
+              static String[] TYPES = {"Klavye kısayolu","Ses +","Ses -","Sessiz","Oynat/Durdur","Sonraki parça","Önceki parça"};
+              static int[] MEDIA = {0, 0xE9, 0xEA, 0xE2, 0xCD, 0xB5, 0xB6};
+              static String[] COLOR_NAMES = {"Mor","Mavi","Turkuaz","Yeşil","Turuncu","Kırmızı","Pembe","Gri"};
+              static int[] COLORS = {0xFF6D4AFF,0xFF2F6BFF,0xFF0E9AA7,0xFF1F9D55,0xFFE0701B,0xFFD93B4A,0xFFCC3D8F,0xFF3A4152};
+              static String[] MODS = {"Ctrl","Shift","Alt","Win"};
 
               static int[] MAP = {
                   0x05,0x01,0x09,0x06,0xA1,0x01,0x85,0x01,
@@ -83,47 +111,127 @@ jobs:
                   0x15,0x00,0x26,0xFF,0x03,0x19,0x00,0x2A,0xFF,0x03,0x75,0x10,0x95,0x01,0x81,0x00,0xC0
               };
 
+              // Varsayilanlar: ilk 8 tus Ctrl+Alt+F1..F8
+              String name(int i) {
+                  String[] d = {"Program 1","Program 2","Program 3","Program 4","Program 5","Program 6","Program 7","Program 8","🔉 Ses -","🔊 Ses +","🔇 Sessiz","⏯ Oynat"};
+                  return prefs.getString("n" + i, d[i]);
+              }
+              int type(int i) { return prefs.getInt("t" + i, i < 8 ? 0 : new int[]{2,1,3,4}[i - 8]); }
+              int mods(int i) { return prefs.getInt("m" + i, 5); }
+              int key(int i) { return prefs.getInt("k" + i, i < 8 ? 41 + i : 0); }
+              int color(int i) { return prefs.getInt("c" + i, i < 4 ? 0 : i < 8 ? 1 : 7); }
+
+              int dp(int v) { return (int) (v * getResources().getDisplayMetrics().density); }
+
+              Drawable shape(int c) {
+                  GradientDrawable g = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
+                      new int[]{c, Color.rgb(Color.red(c) * 6 / 10, Color.green(c) * 6 / 10, Color.blue(c) * 6 / 10)});
+                  g.setCornerRadius(dp(22));
+                  return new RippleDrawable(ColorStateList.valueOf(0x66FFFFFF), g, null);
+              }
+
+              Button make(String text, int c) {
+                  Button b = new Button(this);
+                  b.setText(text);
+                  b.setAllCaps(false);
+                  b.setTextColor(Color.WHITE);
+                  b.setBackground(shape(c));
+                  b.setStateListAnimator(null);
+                  return b;
+              }
+
               @Override
-              protected void onCreate(Bundle b) {
-                  super.onCreate(b);
+              protected void onCreate(Bundle state) {
+                  super.onCreate(state);
                   getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                  prefs = getSharedPreferences("deck", MODE_PRIVATE);
                   LinearLayout root = new LinearLayout(this);
                   root.setOrientation(LinearLayout.VERTICAL);
+                  root.setBackgroundColor(0xFF10121A);
+                  root.setPadding(dp(10), dp(10), dp(10), dp(10));
 
                   LinearLayout top = new LinearLayout(this);
-                  Button visible = new Button(this);
-                  visible.setText("Eşleştir (görünür ol)");
-                  visible.setOnClickListener(v -> startActivity(
-                      new Intent(BluetoothAdapter.ACTION_REQUEST_DISCOVERABLE)));
-                  Button connect = new Button(this);
-                  connect.setText("Bağlan");
-                  connect.setOnClickListener(v -> choose());
+                  top.setGravity(Gravity.CENTER_VERTICAL);
                   status = new TextView(this);
                   status.setText("Başlatılıyor...");
+                  status.setTextColor(0xFFB8C0D4);
+                  status.setTextSize(16);
+                  top.addView(status, new LinearLayout.LayoutParams(0, -2, 1));
+                  Button visible = make("Eşleştir", 0xFF3A4152);
+                  visible.setOnClickListener(v -> startActivity(new Intent(BluetoothAdapter.ACTION_REQUEST_DISCOVERABLE)));
+                  Button connect = make("Bağlan", 0xFF3A4152);
+                  connect.setOnClickListener(v -> choose());
                   top.addView(visible);
                   top.addView(connect);
-                  top.addView(status);
                   root.addView(top);
 
                   LinearLayout row = null;
-                  for (int i = 0; i < keys.length; i++) {
+                  for (int i = 0; i < 12; i++) {
                       if (i % 4 == 0) {
                           row = new LinearLayout(this);
                           root.addView(row, new LinearLayout.LayoutParams(-1, 0, 1));
                       }
-                      Object[] k = keys[i];
-                      Button btn = new Button(this);
-                      btn.setText((String) k[0]);
-                      btn.setTextSize(24);
-                      btn.setOnClickListener(v -> press((int) k[1], (int) k[2]));
-                      row.addView(btn, new LinearLayout.LayoutParams(0, -1, 1));
+                      final int n = i;
+                      Button b = make(name(i), COLORS[color(i)]);
+                      b.setTextSize(22);
+                      b.setOnClickListener(v -> press(n));
+                      b.setOnLongClickListener(v -> { edit(n); return true; });
+                      LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, -1, 1);
+                      p.setMargins(dp(7), dp(7), dp(7), dp(7));
+                      row.addView(b, p);
+                      buttons[i] = b;
                   }
                   setContentView(root);
 
                   bt = BluetoothAdapter.getDefaultAdapter();
-                  if (!bt.isEnabled())
-                      startActivityForResult(new Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE), 1);
+                  if (!bt.isEnabled()) startActivityForResult(new Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE), 1);
                   else start();
+              }
+
+              Spinner spinner(LinearLayout box, String label, String[] items, int selected) {
+                  TextView t = new TextView(this);
+                  t.setText(label);
+                  box.addView(t);
+                  Spinner s = new Spinner(this);
+                  s.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, items));
+                  s.setSelection(selected);
+                  box.addView(s);
+                  return s;
+              }
+
+              void edit(int i) {
+                  LinearLayout box = new LinearLayout(this);
+                  box.setOrientation(LinearLayout.VERTICAL);
+                  box.setPadding(dp(24), dp(8), dp(24), dp(8));
+                  EditText title = new EditText(this);
+                  title.setText(name(i));
+                  box.addView(title);
+                  Spinner t = spinner(box, "Ne yapsın?", TYPES, type(i));
+                  LinearLayout checks = new LinearLayout(this);
+                  CheckBox[] c = new CheckBox[4];
+                  for (int m = 0; m < 4; m++) {
+                      c[m] = new CheckBox(this);
+                      c[m].setText(MODS[m]);
+                      c[m].setChecked((mods(i) & (1 << m)) != 0);
+                      checks.addView(c[m]);
+                  }
+                  box.addView(checks);
+                  Spinner k = spinner(box, "Tuş", KEYS, key(i));
+                  Spinner col = spinner(box, "Renk", COLOR_NAMES, color(i));
+                  ScrollView scroll = new ScrollView(this);
+                  scroll.addView(box);
+                  new AlertDialog.Builder(this).setTitle("Tuşu düzenle").setView(scroll)
+                      .setNegativeButton("Vazgeç", null)
+                      .setPositiveButton("Kaydet", (d, w) -> {
+                          int m = 0;
+                          for (int x = 0; x < 4; x++) if (c[x].isChecked()) m |= 1 << x;
+                          prefs.edit().putString("n" + i, title.getText().toString())
+                              .putInt("t" + i, t.getSelectedItemPosition()).putInt("m" + i, m)
+                              .putInt("k" + i, k.getSelectedItemPosition())
+                              .putInt("c" + i, col.getSelectedItemPosition()).apply();
+                          buttons[i].setText(name(i));
+                          buttons[i].setBackground(shape(COLORS[color(i)]));
+                      }).show();
               }
 
               @Override
@@ -139,24 +247,27 @@ jobs:
                       }
                       public void onServiceDisconnected(int p) { hid = null; }
                   }, BluetoothProfile.HID_DEVICE);
-                  if (!ok) status.setText("Bu tablet Bluetooth klavye modunu desteklemiyor");
+                  if (!ok) status.setText("Bluetooth klavye modu desteklenmiyor");
               }
 
               void register() {
                   byte[] d = new byte[MAP.length];
                   for (int i = 0; i < d.length; i++) d[i] = (byte) MAP[i];
                   BluetoothHidDeviceAppSdpSettings sdp = new BluetoothHidDeviceAppSdpSettings(
-                      "Stream Deck", "Tablet Deck", "Deck", BluetoothHidDevice.SUBCLASS1_COMBO, d);
+                      "Cabbar Deck", "Tablet Deck", "Deck", BluetoothHidDevice.SUBCLASS1_COMBO, d);
                   hid.registerApp(sdp, null, null, getMainExecutor(), new BluetoothHidDevice.Callback() {
                       @Override
                       public void onAppStatusChanged(BluetoothDevice dev, boolean reg) {
-                          status.setText(reg ? "Hazır" : "Kayıt başarısız, uygulamayı yeniden açın");
+                          status.setText(reg ? "Hazır  •  Düzenlemek için tuşa basılı tutun" : "Kayıt başarısız, uygulamayı yeniden açın");
+                          String last = prefs.getString("pc", null);
+                          if (reg && last != null && hid != null) hid.connect(bt.getRemoteDevice(last));
                       }
                       @Override
-                      public void onConnectionStateChanged(BluetoothDevice dev, int state) {
-                          boolean on = state == BluetoothProfile.STATE_CONNECTED;
+                      public void onConnectionStateChanged(BluetoothDevice dev, int s) {
+                          boolean on = s == BluetoothProfile.STATE_CONNECTED;
                           pc = on ? dev : null;
-                          status.setText(on ? "Bağlı: " + dev.getName() : "Bağlı değil");
+                          if (on) prefs.edit().putString("pc", dev.getAddress()).apply();
+                          status.setText(on ? "● Bağlı: " + dev.getName() + "  •  Düzenlemek için basılı tutun" : "○ Bağlı değil");
                       }
                   });
               }
@@ -167,19 +278,21 @@ jobs:
                   String[] names = new String[list.size()];
                   for (int i = 0; i < names.length; i++) names[i] = list.get(i).getName();
                   new AlertDialog.Builder(this).setTitle("Bilgisayarı seçin")
-                      .setItems(names, (dlg, i) -> hid.connect(list.get(i))).show();
+                      .setItems(names, (d, i) -> hid.connect(list.get(i))).show();
               }
 
-              void press(int type, int code) {
+              void press(int i) {
                   if (hid == null || pc == null) {
                       Toast.makeText(this, "Önce bağlanın", Toast.LENGTH_SHORT).show();
                       return;
                   }
+                  buttons[i].performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
                   BluetoothDevice target = pc;
-                  int id = type == 0 ? 1 : 2;
-                  byte[] down = type == 0
-                      ? new byte[]{0x05, 0, (byte) code, 0, 0, 0, 0, 0}   // Ctrl+Alt+tus
-                      : new byte[]{(byte) code, 0};
+                  int t = type(i);
+                  int id = t == 0 ? 1 : 2;
+                  byte[] down = t == 0
+                      ? new byte[]{(byte) mods(i), 0, (byte) CODES[key(i)], 0, 0, 0, 0, 0}
+                      : new byte[]{(byte) MEDIA[t], 0};
                   hid.sendReport(target, id, down);
                   handler.postDelayed(() -> {
                       if (hid != null) hid.sendReport(target, id, new byte[down.length]);
@@ -199,8 +312,6 @@ jobs:
       - name: Derle
         run: gradle assembleDebug
       - name: APK yayinla
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
-          cp app/build/outputs/apk/debug/app-debug.apk StreamDeck.apk
-          gh release create "v${{ github.run_number }}" StreamDeck.apk --repo "$GITHUB_REPOSITORY" --title "Stream Deck ${{ github.run_number }}"
+          cp app/build/outputs/apk/debug/app-debug.apk CabbarDeck.apk
+          gh release create "v${{ github.run_number }}" CabbarDeck.apk --repo "$GITHUB_REPOSITORY" --title "Cabbar Deck ${{ github.run_number }}"
